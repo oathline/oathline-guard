@@ -79,7 +79,7 @@ always wait, whatever the server's own annotations (`readOnlyHint`) say.
 
 ## What it guarantees, and what it does not
 
-- Reads on your list pass untouched; everything else is held, and the real server is not called until the yes.
+- Tool calls on your list pass through; every other tool call is held and is not sent to the server until the yes. Resource and prompt reads are not held: they pass to the server.
 - The words in the window are the guard's: the tool and every argument, never the server's description. A value cannot add a
   line of its own; long values are shown whole and bound by hash, up to 16,000 characters of window text and Oathline Core's
   8 KB cap on a call's items. A call beyond either is refused before anything is shown (`text_too_large`, `items_too_large`):
