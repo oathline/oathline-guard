@@ -34,11 +34,11 @@ class C1_Versions(unittest.TestCase):
         import oathline
         self.assertTrue(oathline.__version__.startswith("0.3."), oathline.__version__)
         self.assertIn('dependencies = ["oathline>=0.3.0,<0.4"]', read("pyproject.toml"))
-        self.assertEqual(oathline_guard.__version__, "0.2.0")
-        self.assertIn('version = "0.2.0"', read("pyproject.toml"))
+        self.assertEqual(oathline_guard.__version__, "0.3.0")          # 0.3.0 (M-1): still on Core 0.3
+        self.assertIn('version = "0.3.0"', read("pyproject.toml"))
         s = json.loads(read("server.json"))
-        self.assertEqual((s["version"], [p["version"] for p in s["packages"]]), ("0.2.0", ["0.2.0"]))
-        self.assertTrue(read("CHANGELOG.md").split("\n## ", 1)[1].startswith("0.2.0"))
+        self.assertEqual((s["version"], [p["version"] for p in s["packages"]]), ("0.3.0", ["0.3.0"]))
+        self.assertTrue(read("CHANGELOG.md").split("\n## ", 1)[1].startswith("0.3.0"))
         self.assertTrue(os.path.isfile(os.path.join(_core.ROOT, "RELEASE_NOTES_0.2.0.md")))
 
 

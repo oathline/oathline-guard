@@ -71,7 +71,7 @@ class K2_OneVersion(unittest.TestCase):
     def test_k2(self):
         import oathline_guard
         v = pyproject()["project"]["version"]
-        self.assertEqual(v, "0.2.0")
+        self.assertEqual(v, "0.3.0")
         self.assertEqual(oathline_guard.__version__, v)
         s = server_json()
         self.assertEqual(s["version"], v)

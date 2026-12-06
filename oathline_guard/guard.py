@@ -4,6 +4,8 @@
 
 Reads (the OPERATOR's list, never the upstream's readOnlyHint, never the agent) pass to the upstream untouched. Every other tool is
 held: it becomes a heard proposal. No read list = nothing passes. stdout carries JSON-RPC only.
+Resources and prompts (M-1) pass only when the same list names them: "resources" (exact URIs) and "prompts" (exact names) beside
+"reads". A listing passes only when at least one of its kind is listed; anything else is answered -32601 and never reaches the upstream.
 
 The upstream is read by its own thread: a request FROM the upstream (roots/list, sampling, elicitation) is
 answered -32601 at once, never left to deadlock the Guard; a notification is handed to the client as it arrives; a response goes to
@@ -27,7 +29,8 @@ from .record import Record
 
 PENDING_MAX = 1000                                                      # upstream notifications held before the client's first answer
 PASS_METHODS = {"resources/list": "resources", "resources/read": "resources", "resources/templates/list": "resources",
-                "prompts/list": "prompts", "prompts/get": "prompts"}   # reads, passed only if the upstream offers them
+                "prompts/list": "prompts", "prompts/get": "prompts"}   # passed only if the upstream offers them AND the operator lists them
+PASS_KEYS = {"resources/read": "uri", "prompts/get": "name"}           # the one item asked for must itself be on the list
 
 
 class UpstreamError(Exception):
@@ -174,26 +177,45 @@ class Upstream:
             self.p.kill()
 
 
-def load_reads(path: str | None, server: str) -> frozenset:
-    """The operator's read list. Missing, unreadable or for another server: nothing is a read (fail closed)."""
+def load_lists(path: str | None, server: str) -> dict:
+    """The operator's read list: {"reads": tools, "resources": URIs, "prompts": names}, each a frozenset. Missing, unreadable or for
+    another server: nothing passes (fail closed). "resources" / "prompts" are optional; one that is not a list passes nothing."""
+    none = {"reads": frozenset(), "resources": frozenset(), "prompts": frozenset()}
     if not path:
-        return frozenset()
+        return none
     try:
         with open(path, encoding="utf-8") as fh:
             d = json.load(fh)
     except (OSError, ValueError) as exc:
         print(f"oathline-guard: read list {path} unreadable ({exc}): nothing passes", file=sys.stderr)
-        return frozenset()
+        return none
     if not isinstance(d, dict) or d.get("server") != server or not isinstance(d.get("reads"), list):
         print(f"oathline-guard: read list {path} is not for server {server!r}: nothing passes", file=sys.stderr)
-        return frozenset()
-    return frozenset(str(x) for x in d["reads"] if isinstance(x, str))
+        return none
+    out = {"reads": frozenset(str(x) for x in d["reads"] if isinstance(x, str))}
+    for kind in ("resources", "prompts"):
+        v = d.get(kind, [])
+        if not isinstance(v, list):
+            print(f"oathline-guard: read list {path}: {kind!r} is not a list: no {kind} pass", file=sys.stderr)
+            v = []
+        bad = sum(1 for x in v if not isinstance(x, str))
+        if bad:
+            print(f"oathline-guard: read list {path}: {kind!r}: {bad} {'entry' if bad == 1 else 'entries'} that is not a string ignored",
+                  file=sys.stderr)
+        out[kind] = frozenset(x for x in v if isinstance(x, str))
+    return out
+
+
+def load_reads(path: str | None, server: str) -> frozenset:
+    """The operator's tool reads only (see load_lists)."""
+    return load_lists(path, server)["reads"]
 
 
 class Guard:
     def __init__(self, server: str, upstream_argv: list[str], reads: frozenset, home: str, stdout=None, human: str | None = None,
-                 shown_text: bool = False):
+                 shown_text: bool = False, resources: frozenset = frozenset(), prompts: frozenset = frozenset()):
         self.server, self.reads, self.home, self.human = server, reads, home, (human or None)
+        self.listed = {"resources": frozenset(resources), "prompts": frozenset(prompts)}   # M-1: empty = that kind never passes
         self.tools: list[dict] = []
         self.out = stdout or sys.stdout
         self.out_lock = threading.Lock()
@@ -228,7 +250,22 @@ class Guard:
         with self.out_lock:
             stdio.write(self.out, msg)
 
+    def _note_allowed(self, msg: dict) -> bool:
+        """R-2: a resources/prompts notification reaches the client only when the operator listed that kind; resources/updated only
+        for a listed URI (it names one). Every other notification passes as before."""
+        method = msg.get("method") or ""
+        for kind in ("resources", "prompts"):
+            if method.startswith(f"notifications/{kind}/"):
+                if not self.listed[kind]:
+                    return False
+                if method == "notifications/resources/updated":
+                    uri = (msg.get("params") or {}).get("uri") if isinstance(msg.get("params"), dict) else None
+                    return isinstance(uri, str) and uri in self.listed["resources"]
+        return True
+
     def _upstream_notification(self, msg: dict) -> None:
+        if not self._note_allowed(msg):
+            return
         if msg.get("method") == "notifications/tools/list_changed":
             self.tool_names = set()                               # learnt again on next use; a new tool is held: not on the read list
         with self.out_lock:
@@ -290,8 +327,8 @@ class Guard:
         mid, method, params = msg["id"], msg["method"], msg.get("params") or {}
         if method == "initialize":
             caps = {"tools": {"listChanged": True}}
-            for kind in ("resources", "prompts"):                # mirrored: offered only when the upstream offers them
-                if kind in self.upstream_caps:
+            for kind in ("resources", "prompts"):                # offered only when the upstream offers them AND the operator lists some
+                if kind in self.upstream_caps and self.listed[kind]:
                     caps[kind] = {}
             return stdio.result(mid, {
                 "protocolVersion": stdio.agreed_version(params.get("protocolVersion") if isinstance(params, dict) else None),
@@ -311,10 +348,30 @@ class Guard:
         if method == "tools/call":
             return self.tools_call(mid, params if isinstance(params, dict) else {})
         if method in PASS_METHODS and PASS_METHODS[method] in self.upstream_caps:
+            if not self.listed_for(method, params):              # M-1: fail closed; the upstream is never asked
+                code = -32601                                    # the kind is not offered to the client
+                if self.listed[PASS_METHODS[method]]:            # R-4: offered, this item is not listed: the protocol's own code
+                    code = -32002 if method == "resources/read" else -32602 if method == "prompts/get" else -32601
+                return stdio.error(mid, code, f"{method} is not on the operator's list for {self.server!r}: not passed by "
+                                              "oathline-guard. Nothing was sent to the server.")
+            if method == "resources/read":                       # R-3: the listed URI only, nothing else the client sent
+                params = {"uri": params["uri"]}
             r = self.up.call(method, params)
             r["id"] = mid
             return r
         return stdio.error(mid, -32601, f"{method} is not passed by oathline-guard v1")
+
+    def listed_for(self, method: str, params) -> bool:
+        """M-1: a resources/* or prompts/* request passes only when the operator listed that kind, and, for a read or a get, that
+        exact URI or name."""
+        allowed = self.listed[PASS_METHODS[method]]
+        if not allowed:
+            return False
+        key = PASS_KEYS.get(method)
+        if key is None:                                          # a listing: the operator has said yes to that kind
+            return True
+        item = params.get(key) if isinstance(params, dict) else None
+        return isinstance(item, str) and item in allowed
 
     def tools_call(self, mid, params: dict) -> dict:
         name = params.get("name")
@@ -440,10 +497,11 @@ def run(argv: list[str]) -> int:
         sys.stdin.reconfigure(encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass
-    reads = load_reads(a.reads, a.server)
+    lists = load_lists(a.reads, a.server)
     guard = None
     try:
-        guard = Guard(a.server, upstream_argv, reads, os.path.join(a.home, a.server), human=a.human, shown_text=a.shown_text)
+        guard = Guard(a.server, upstream_argv, lists["reads"], os.path.join(a.home, a.server), human=a.human, shown_text=a.shown_text,
+                      resources=lists["resources"], prompts=lists["prompts"])
         return guard.serve()
     except ValueError as exc:
         print(f"oathline-guard: --human {a.human!r} cannot answer: {exc}", file=sys.stderr)

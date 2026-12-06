@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+On Oathline Core 0.3, unchanged (`oathline>=0.3.0,<0.4`: `log` uses `events(since_seq)` and `verify(from_seq)`, and long values
+are Core 0.3.0 block items).
+
+- **Breaking: resource and prompt reads are refused unless your list names them.** In 0.2.0 they passed to the server whatever
+  `reads.json` said. Now a `resources/read` passes only for a URI in the list's `"resources"`, and a `prompts/get` only for a name
+  in its `"prompts"`; any other is refused, not held, with an error that ends "Nothing was sent to the server." To keep a resource
+  or a prompt working, add it: `{"server": "db", "reads": [...], "resources": ["file:///reports/today.csv"], "prompts": ["summarise"]}`.
+  With no entry of a kind, none of that kind passes, its listings are refused, the capability is not offered to the client, and
+  the server's notifications of that kind are dropped (`resources/updated` passes only for a listed URI). A list that is missing,
+  unreadable, for another server, or whose `"resources"` / `"prompts"` is not a list passes nothing of that kind.
+- Limit: once one resource (or one prompt) is listed, `resources/list`, `resources/templates/list` and `prompts/list` pass whole,
+  with every name, URI and description the server has. A listed prompt is sent with the agent's own arguments.
+- Unchanged: tool calls on your list pass; every other tool call waits for a coded yes in the approve window, and the yes runs
+  exactly what was shown, once.
+
 ## 0.2.0
 
 On Oathline Core 0.3 (`oathline>=0.3.0,<0.4`).

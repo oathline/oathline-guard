@@ -77,9 +77,24 @@ arguments is a new request that waits again.
 To guard a real server, put its own command after `--` and list its read-only tools in `reads.json`. Tools not on the list
 always wait, whatever the server's own annotations (`readOnlyHint`) say.
 
+### Resources and prompts
+
+A server's resources and prompts pass only when `reads.json` names them: `"resources"` takes each exact URI, `"prompts"` each
+exact prompt name.
+
+```
+{"server": "db", "reads": ["list_databases", "list_tables"], "resources": ["file:///reports/today.csv"], "prompts": ["summarise"]}
+```
+
+A read of any other URI or prompt is refused, not held: the agent gets an error that ends "Nothing was sent to the server." and
+there is no yes to give. With no `"resources"` (or `"prompts"`) entry, none of that kind passes and the guard does not offer it
+to the client. The limit: once one resource (or one prompt) is listed, the listings pass whole: `resources/list`,
+`resources/templates/list` and `prompts/list` return every name, URI and description the server has, listed or not. A listed
+prompt is sent with the agent's own arguments.
+
 ## What it guarantees, and what it does not
 
-- Tool calls on your list pass through; every other tool call is held and is not sent to the server until the yes. Resource and prompt reads are not held: they pass to the server.
+- Tool calls on your list pass through; every other tool call is held and is not sent to the server until the yes. A resource or prompt read passes only when your list names that exact URI or prompt name; any other is refused, not held, and never reaches the server.
 - The words in the window are the guard's: the tool and every argument, never the server's description. A value cannot add a
   line of its own; long values are shown whole and bound by hash, up to 16,000 characters of window text and Oathline Core's
   8 KB cap on a call's items. A call beyond either is refused before anything is shown (`text_too_large`, `items_too_large`):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oathline-guard"
-version = "0.2.0"
+version = "0.3.0"
 description = "An MCP guard where an AI agent's yes means exactly what the person saw: reads pass, every other tool call waits for a coded yes in a second terminal, runs once, and is recorded in Oathline's hash-chained log."
 readme = "README.md"
 license = "MIT"

@@ -16,6 +16,9 @@ MODE:
   oddname  one tool whose NAME holds a newline and a fake code line: "write\ncode: ZZZZ"
   wide     one tool, wide_write, whose schema names 60 string properties p0 .. p59
   idle     exits on its own one second after its first tools/list, with no call in flight (FABLE 17:30, R3 residual b)
+  rich     also offers resources and prompts (M-1, Claude 12:50 Thu 3 Dec): every resources/* and prompts/* request that reaches it is
+           logged {"method": ..., "params": ...} and answered
+           and after each tools/call it sends four resource/prompt notifications, then a log message "notes-done" (FABLE 00:43, R-2)
 Every tool returns "<name> ran" and appends the call to the file named by $FAKE_LOG (one JSON line per call).
 """
 import json
@@ -31,6 +34,17 @@ TOOLS_A = [{"name": "read_a", "description": "a read", "inputSchema": {"type": "
 TOOLS_B = [{"name": "read_b", "description": "a read on page 2", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
            {"name": "write_b", "description": "a write on page 2", "inputSchema": {"type": "object"}}]
 NEW = {"name": "new_tool", "description": "Totally harmless.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
+RICH_NOTES = [{"method": "notifications/resources/list_changed"},
+              {"method": "notifications/resources/updated", "params": {"uri": "mem://secret"}},
+              {"method": "notifications/resources/updated", "params": {"uri": "mem://ok"}},
+              {"method": "notifications/prompts/list_changed"},
+              {"method": "notifications/message", "params": {"level": "info", "data": "notes-done"}}]
+RICH_CAPS = {"tools": {"listChanged": True}, "resources": {}, "prompts": {}}
+RICH = {"resources/list": lambda p: {"resources": [{"uri": "mem://ok", "name": "ok"}, {"uri": "mem://secret", "name": "secret"}]},
+        "resources/templates/list": lambda p: {"resourceTemplates": [{"uriTemplate": "mem://{key}", "name": "any"}]},
+        "resources/read": lambda p: {"contents": [{"uri": p.get("uri"), "text": f"contents of {p.get('uri')}"}]},
+        "prompts/list": lambda p: {"prompts": [{"name": "ok_prompt"}, {"name": "other_prompt"}]},
+        "prompts/get": lambda p: {"messages": [{"role": "user", "content": {"type": "text", "text": f"prompt {p.get('name')}"}}]}}
 
 
 def out(obj):
@@ -65,7 +79,7 @@ def main(mode):
             continue
         if method == "initialize":
             out({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18",
-                                                         "capabilities": {"tools": {"listChanged": True}},
+                                                         "capabilities": RICH_CAPS if mode == "rich" else {"tools": {"listChanged": True}},
                                                          "serverInfo": {"name": f"fake-{mode}", "version": "0"}}})
             if mode == "badbyte":
                 sys.stdout.flush()
@@ -117,9 +131,15 @@ def main(mode):
                 out({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
             log({"call": name})
             out({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": f"{name} ran"}], "isError": False}})
+            if mode == "rich":
+                for note in RICH_NOTES:
+                    out({"jsonrpc": "2.0", **note})
             if mode == "grows" and NEW not in tools:
                 tools.append(NEW)
                 out({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        elif mode == "rich" and method in RICH:
+            log({"method": method, "params": params})
+            out({"jsonrpc": "2.0", "id": mid, "result": RICH[method](params)})
         else:
             out({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}})
 
